@@ -1,0 +1,261 @@
+% main.m
+% Add to path
+addpath('Classes');
+addpath('Conversions');
+
+clear; 
+clc; 
+close all;
+
+% Inputs da planta
+sDrone.l = 0.5;            % Comprimento do braço [m]
+sDrone.delta = pi/6;       % Ângulo dos rotores frontais [rad]
+sDrone.k_f = 1e-5;         % Coeficiente de força/empuxo [N/(rad/s)^2]
+sDrone.k = 0.01;           % Razão torque/empuxo (k_tau/k_f) [Nm/N]
+sDrone.mu_m = 0.01;        % Constante de tempo do motor (\mu_m)
+sDrone.k_m = 1000;         % Ganho do motor
+sDrone.m = 1.0;            % Massa [kg]
+sDrone.g = 9.81;           % Gravidade [m/s^2]
+sDrone.J = 0.01 * eye(3);  % Matriz de Inércia [kg.m^2] 
+
+% Parâmetros de simulação
+Ts    = 0.001;        % Período de amostragem [s] 
+Tend  = 30;           % Tempo de simulação [s]
+f     = 0.1;          % Frequência do sinal de teste [Hz]
+
+% Inputs do controlador          
+sControl.K1 = diag([0.55, 0.55, 0.8]);     % Ganho proporcional, posição
+sControl.K2 = diag([2.25, 2.25, 2.5]);     % Ganho derivativo, posição
+sControl.K3 = diag([30, 30, 20]);    % Ganho proporcional, atitude
+sControl.K4 = diag([20, 20, 10]);    % Ganho derivativo, atitude
+sControl.m = 1.0;
+sControl.l = 0.5; 
+sControl.delta = pi/6; 
+sControl.k_f = 1e-5;         % Coeficiente de força/empuxo [N/(rad/s)^2]
+sControl.k = 0.01;           % Razão torque/empuxo (k_tau/k_f) [Nm/N]
+sControl.mu_m = 0.01;        % Constante de tempo do motor (\mu_m)
+sControl.k_m = 1000;
+sControl.J = 0.01 * eye(3);  % Matriz de Inércia [kg.m^2] 
+sControl.g = 9.81;           % Gravidade [m/s^2]
+sControl.tau_max = [0.1; 0.1; 0.1]; % Adicionado limite de torque padrão
+% sControl.r_ = r_;
+% sControl.v_ = v_;
+
+% Instanciação dos objetos
+oDrone = cHexa(sDrone);
+oControl = cControl(sControl);
+
+%% Preparação dos vetores de simulação
+N = round(Tend / Ts);   
+t = (0:N-1) * Ts;         
+
+% Arrays de Log
+R     = zeros(3, N);
+R_    = zeros(3, N);
+F_log = zeros(1, N);
+TAU   = zeros(3, N);
+ETA   = zeros(6, N);
+EUL   = zeros(3, N);
+EUL_  = zeros(3, N);
+FG_   = zeros(3, N);
+
+omg = 2 * pi * f;
+
+%% Laço principal de simulação
+disp('Iniciando simulação...');
+tic;
+
+for k = 1:N
+    tk = t(k);
+    
+    % Geração de referências
+    psi_ = (pi/2) * (tk >= 0);
+    
+    r_ = [sin(omg * tk); 
+          sin(omg * tk + pi/2); 
+          0.1 * tk];
+         
+    v_ = [omg * cos(omg * tk); 
+          omg * cos(omg * tk + pi/2); 
+          0.1];
+         
+    a_ = [-omg^2 * sin(omg * tk); 
+          -omg^2 * sin(omg * tk + pi/2); 
+          0];
+
+    % Alimentação do controle de posição e CCA
+    oControl.r_ = r_;
+    oControl.v_ = v_;
+    oControl.a_ = a_;
+    oControl.p_ = psi_;
+
+    % Realimentação de estados (Planta -> Controlador)
+    oControl.r = oDrone.r;
+    oControl.v = oDrone.v;
+    oControl.D = q2D(oDrone.q);
+    oControl.w = oDrone.w;
+    
+    % Malha de controle (Dinâmica inversa)
+    oControl = oControl.position_controler(); % Controlador de posição
+    oControl = oControl.CCA(); % Cálculo de comando de atitude
+    oControl = oControl.controle_de_atitude(); % Controle de atitude
+    oControl = oControl.AC(); % Alocação de controle
+   
+    % Atualização de comando dos rotores (Controlador -> Planta)
+    oDrone.eta = oControl.eta;
+
+    % Planta
+    oDrone = oDrone.propeller();
+    oDrone = oDrone.efforts();
+    oDrone = oDrone.dynamics();
+    
+    % Armazenamento de dados para os gráficos
+    R(:, k)     = oDrone.r;
+    R_(:, k)    = r_;
+    F_log(k)    = oControl.f_;
+    TAU(:, k)   = oControl.taub_;
+    ETA(:, k)   = oDrone.eta;
+
+      % Armazenamento de dados para os gráficos
+    R(:, k)     = oDrone.r;
+    R_(:, k)    = r_;
+    F_log(k)    = oControl.f_;
+    TAU(:, k)   = oControl.taub_;
+    ETA(:, k)   = oDrone.eta;
+    % n   = quat2eul(oDrone.q','XYZ');
+    % EUL(:, k) = n;
+    % [x,y,z] = dcm2angle(oControl.D_,'XYZ');
+    % EUL_(:, k)  = [x,y,z]';
+    % FG_(:, k)    = oControl.fg_;
+end
+
+tempo_simulacao = toc;
+fprintf('Simulação concluída em %.4f segundos.\n', tempo_simulacao);
+
+%% Geração dos gráficos
+disp('Gerando gráficos...');
+
+%%%%%%%%%%%%%%%%%%%%%%%%% PLOTS DE TESTE %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+figure;
+for i = 1:3
+    subplot(3,1,i)
+    hold on
+    plot(t,R(i,:)), plot(t,R_(i,:))
+    title("Deslocamento em x, y e z em relação ao comando")
+end
+
+figure;
+plot(t, F_log);
+title("Força virtual")
+
+figure;
+for i = 1:3
+    subplot(3,1,i)
+    hold on
+    plot(t,TAU(i,:))
+    title("Torque em x, y e z")
+end
+
+figure;
+for i = 1:6
+    subplot(3,2,i)
+    hold on
+    plot(t,ETA(i,:))
+    title("ETAS advindos da alocação de controle")
+end
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+%% Configurações Globais de Qualidade (Estilo LaTeX)
+set(0, 'DefaultTextInterpreter', 'latex');
+set(0, 'DefaultLegendInterpreter', 'latex');
+set(0, 'DefaultAxesTickLabelInterpreter', 'latex');
+
+% Definições de Cores (Paleta moderna e profissional)
+azul = [0, 0.4470, 0.7410];
+laranja = [0.8500, 0.3250, 0.0980];
+roxo = [0.4940, 0.1840, 0.5560];
+
+lw = 1.5;     % Espessura da linha (Line Width)
+fs = 11;      % Tamanho da fonte (Font Size) - ideal para subplots
+labels_xyz = {'$x$', '$y$', '$z$'};
+labels_6dof = {'$x$', '$y$', '$z$', '$\phi$', '$\theta$', '$\psi$'};
+
+%% Figura 1: Deslocamento em x, y e z
+fig1 = figure('Units', 'centimeters', 'Position', [2, 2, 16, 12]); % Tamanho controlado
+for i = 1:3
+    ax = subplot(3, 1, i);
+    hold on;
+    p1 = plot(t, R(i,:), 'Color', azul, 'LineWidth', lw);
+    p2 = plot(t, R_(i,:), '--', 'Color', laranja, 'LineWidth', lw); % Tracejado para diferenciar
+    
+    ylabel(sprintf('Desloc. %s (m)', labels_xyz{i}), 'FontSize', fs);
+    grid on;
+    ax.FontSize = fs;
+    ax.Box = 'on';
+    
+    if i == 1
+        title('Deslocamento em relação ao comando', 'FontSize', fs+2);
+    end
+    if i == 3
+        xlabel('Tempo (s)', 'FontSize', fs);
+        legend([p1, p2], {'Real', 'Comando'}, 'Orientation', 'horizontal', 'Location', 'southoutside');
+    end
+end
+
+%% Figura 2: Força Virtual
+fig2 = figure('Units', 'centimeters', 'Position', [4, 4, 12, 9]);
+ax2 = axes;
+plot(t, F_log, 'Color', azul, 'LineWidth', lw);
+title('Força Virtual', 'FontSize', fs+2);
+xlabel('Tempo (s)', 'FontSize', fs);
+ylabel('Força (N)', 'FontSize', fs);
+grid on;
+ax2.FontSize = fs;
+ax2.Box = 'on';
+
+%% Figura 3: Torques
+fig3 = figure('Units', 'centimeters', 'Position', [6, 6, 16, 12]);
+for i = 1:3
+    ax = subplot(3, 1, i);
+    plot(t, TAU(i,:), 'Color', roxo, 'LineWidth', lw);
+    
+    ylabel(sprintf('Torque %s (N$\\cdot$m)', labels_xyz{i}), 'FontSize', fs);
+    grid on;
+    ax.FontSize = fs;
+    ax.Box = 'on';
+    
+    if i == 1
+        title('Torque em $x$, $y$ e $z$', 'FontSize', fs+2);
+    end
+    if i == 3
+        xlabel('Tempo (s)', 'FontSize', fs);
+    end
+end
+
+% Figura 4: ETAs (Alocação de Controle)
+fig4 = figure('Units', 'centimeters', 'Position', [8, 8, 18, 14]); % Um pouco mais larga para 3x2
+for i = 1:6
+    ax = subplot(3, 2, i);
+    plot(t, ETA(i,:), 'Color', azul, 'LineWidth', lw);
+    
+    ylabel(sprintf('$\\eta_{%s}$', labels_6dof{i}), 'FontSize', fs);
+    grid on;
+    ax.FontSize = fs;
+    ax.Box = 'on';
+    
+    if i == 1 || i == 2
+        % Título centralizado usando a estrutura do subplot
+        if i == 1, sgtitle('Estados $\\eta$ advindos da alocação de controle', 'FontSize', fs+2); end
+    end
+    if i == 5 || i == 6
+        xlabel('Tempo (s)', 'FontSize', fs);
+    end
+end
+
+%% --- SCRIPT DE EXPORTAÇÃO AUTOMÁTICA ---
+% Descomente as linhas abaixo para salvar direto em PDF na pasta do script
+% exportgraphics(fig1, 'deslocamentos.pdf', 'ContentType', 'vector');
+% exportgraphics(fig2, 'forca_virtual.pdf', 'ContentType', 'vector');
+% exportgraphics(fig3, 'torques.pdf', 'ContentType', 'vector');
+% exportgraphics(fig4, 'etas_alocacao.pdf', 'ContentType', 'vector');
